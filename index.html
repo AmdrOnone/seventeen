@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#d6164b">
+<title>17アイス自販機マップ</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#17233d;--line:#cfd8ea;--ac:#d6164b;--soft:#eef3fc}
+@media(prefers-color-scheme:dark){:root{--bg:#121a2c;--fg:#eef2fb;--line:#34415e;--ac:#ff6b93;--soft:#1d2842}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,sans-serif}
+header{padding:calc(10px + env(safe-area-inset-top)) 16px 10px;background:#d6164b;color:#fff}h1{margin:0;font-size:20px}
+main{max-width:720px;margin:auto;padding:0 12px calc(32px + env(safe-area-inset-bottom))}
+#map{height:45vh;margin:0 -12px;z-index:0}
+input,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+input[type=search]{width:100%}button{cursor:pointer}button:disabled{opacity:.35;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+ul{list-style:none;padding:0;margin:0}li{border-bottom:1px solid var(--line)}
+li button{width:100%;border:0;border-radius:0;display:flex;justify-content:space-between;gap:12px;text-align:left}
+li button[aria-current=true]{background:var(--soft)}
+#detail{background:var(--soft);border-radius:12px;padding:12px;margin:10px 0}
+#detail label{display:block;padding:4px 0}
+h2{font-size:17px;margin:14px 0 4px}small{opacity:.75}
+[hidden]{display:none!important}
+.tabs button{flex:1}.tabs button[aria-pressed=true]{background:#d6164b;border-color:#d6164b;color:#fff}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
+.card{border:1px solid var(--line);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px}
+.pic{width:100%;aspect-ratio:1;object-fit:contain;background:var(--soft);border-radius:8px;display:grid;place-items:center;font-size:40px}
+#detail li{display:flex;align-items:center;gap:10px;padding:4px 0}#detail li .pic{width:48px;font-size:22px}
+dialog{width:min(92vw,480px);border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg)}
+dialog label{display:block;padding:6px 0}dialog input[type=text]{width:100%}
+.scroll{max-height:220px;overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:8px;padding:0 8px;background:var(--bg)}
+.move{display:flex;gap:6px}.move button{flex:1}
+</style>
+</head>
+<body>
+<header><h1>17アイス自販機マップ</h1></header>
+<main>
+<div class="row tabs"><button id="tMap" aria-pressed="true">地図・自販機</button><button id="tFlavor" aria-pressed="false">フレーバー一覧</button></div>
+<section id="vMap">
+<div id="map"></div>
+<div class="row">
+<button id="locate">現在地を取得</button>
+<button id="add">自販機を追加</button>
+<button id="export">データを書き出す</button>
+<button id="importBtn">データを読み込む</button>
+<input id="file" type="file" accept=".json" hidden>
+</div>
+<p id="msg" role="status"><small>「サンプル」の自販機は架空のデータです。実際の自販機を追加して使ってください。</small></p>
+<input type="search" id="q" list="products" placeholder="買いたい商品を入力（例：チョコ）" aria-label="商品名で探す">
+<datalist id="products"></datalist>
+<div id="detail" hidden></div>
+<h2 id="heading">自販機</h2>
+<ul id="list"></ul>
+</section>
+<section id="vFlavor" hidden>
+<div class="row"><button id="newFlavor">フレーバーを追加</button></div>
+<div id="grid"></div>
+<input id="photo" type="file" accept="image/*" hidden>
+</section>
+<dialog id="dlg"></dialog>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const BASE=['クッキー＆クリーム','カラフルチョコ','ソーダフロート','ワッフルコーンバニラ','キャラメルマキアート','ホワイトサワー ぷにぷにゼリー','ミルク'];
+const KEY='ice17';
+const $=id=>document.getElementById(id);
+const el=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e};
+const valid=a=>Array.isArray(a)&&a.every(m=>m&&typeof m.name==='string'&&Number.isFinite(m.lat)&&Number.isFinite(m.lng)&&Array.isArray(m.items));
+let machines=[
+ {id:1,name:'サンプルA（町田駅付近）',lat:35.5424,lng:139.4455,items:[BASE[0],BASE[1],BASE[4]]},
+ {id:2,name:'サンプルB（町田駅の北）',lat:35.5455,lng:139.4440,items:[BASE[2],BASE[3],BASE[5]]},
+ {id:3,name:'サンプルC（町田駅の南）',lat:35.5390,lng:139.4480,items:[BASE[0],BASE[2],BASE[6]]}
+];
+try{const s=JSON.parse(localStorage.getItem(KEY));if(valid(s))machines=s}catch(e){}
+const FKEY='ice17f';
+const validF=a=>Array.isArray(a)&&a.every(f=>f&&typeof f.name==='string'&&(!f.img||/^data:image\//.test(f.img)));
+let flavors=[...new Set([...BASE,...machines.flatMap(m=>m.items)])].map(name=>({name,img:''}));
+try{const s=JSON.parse(localStorage.getItem(FKEY));if(validF(s))flavors=s}catch(e){}
+let photoFor=null;
+let here=null,selected=null,adding=false,meMark=null;
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(machines));localStorage.setItem(FKEY,JSON.stringify(flavors))}catch(e){say('保存できませんでした。データを書き出してください。')}};
+const say=t=>$('msg').textContent=t;
+
+const map=window.L?L.map('map').setView([35.5424,139.4455],15):null;
+let layer;
+if(map){
+ L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',{maxZoom:18,attribution:'<a href="https://maps.gsi.go.jp/development/ichiran.html">地理院タイル</a>'}).addTo(map);
+ layer=L.layerGroup().addTo(map);
+ map.on('click',e=>{
+  if(!adding)return;
+  adding=false;
+  const name=prompt('自販機の名前（例：○○駅 改札横）');
+  if(!name)return say('追加をやめました。');
+  const m={id:Date.now(),name,lat:e.latlng.lat,lng:e.latlng.lng,items:[]};
+  machines.push(m);selected=m.id;save();render();
+  say('追加しました。販売している商品にチェックを入れてください。');
+ });
+}else $('map').textContent='地図を読み込めませんでした。通信状態を確認してください。';
+
+function dist(m){
+ if(!here)return null;
+ const r=Math.PI/180,a=Math.sin((m.lat-here.lat)*r/2)**2+Math.cos(here.lat*r)*Math.cos(m.lat*r)*Math.sin((m.lng-here.lng)*r/2)**2;
+ return 12742000*Math.asin(Math.sqrt(a));
+}
+const fmt=d=>d==null?'距離は現在地の取得後':d<1000?`直線で約${Math.round(d)}m`:`直線で約${(d/1000).toFixed(1)}km`;
+const allItems=()=>flavors.map(f=>f.name);
+function pic(name){
+ const f=flavors.find(x=>x.name===name);
+ if(f?.img){const i=el('img');i.src=f.img;i.alt=name;i.className='pic';return i}
+ const d=el('span','🍦');d.className='pic';d.setAttribute('aria-hidden','true');return d;
+}
+function addFlavor(){
+ const n=prompt('フレーバー名')?.trim();
+ if(!n)return null;
+ if(!allItems().includes(n))flavors.push({name:n,img:''});
+ return n;
+}
+function removeMachine(m){
+ if(!confirm(`${m.name}を削除しますか？`))return;
+ machines=machines.filter(x=>x!==m);selected=null;$('dlg').close();save();render();
+}
+function edit(m){
+ const d=$('dlg'),name=el('input');name.type='text';name.value=m.name;name.setAttribute('aria-label','自販機の名前');
+ const boxes=allItems().map(i=>{const l=el('label'),c=el('input');c.type='checkbox';c.value=i;c.checked=m.items.includes(i);l.append(c,' '+i);return l});
+ const picked=()=>boxes.map(l=>l.firstChild).filter(c=>c.checked).map(c=>c.value);
+ const keep=()=>{m.name=name.value.trim()||m.name;m.items=picked();save();render()};
+ const nw=el('button','フレーバーを追加'),ok=el('button','保存する'),no=el('button','やめる'),del=el('button','この自販機を削除');
+ nw.onclick=()=>{const n=addFlavor();if(!n)return;keep();if(!m.items.includes(n))m.items.push(n);save();render();edit(m)};
+ ok.onclick=()=>{keep();d.close()};no.onclick=()=>d.close();del.onclick=()=>removeMachine(m);
+ const row=el('div');row.className='row';row.append(ok,no,nw,del);
+ const sc=el('div');sc.className='scroll';sc.append(...boxes);
+ d.replaceChildren(el('h2','自販機の編集'),name,sc,row);
+ if(!d.open)d.showModal();
+}
+function renderFlavors(){
+ $('grid').replaceChildren(...flavors.map((f,n)=>{
+  const c=el('div');c.className='card';
+  const count=machines.filter(m=>m.items.includes(f.name)).length;
+  const find=el('button',`売っている自販機（${count}）`),ph=el('button',f.img?'画像を変更':'画像を追加'),del=el('button','削除');
+  find.onclick=()=>{$('q').value=f.name;selected=null;show(false);render()};
+  ph.onclick=()=>{photoFor=f;$('photo').click()};
+  del.onclick=()=>{
+   if(!confirm(`「${f.name}」を削除しますか？すべての自販機の商品からも外れます。`))return;
+   flavors=flavors.filter(x=>x!==f);machines.forEach(m=>m.items=m.items.filter(i=>i!==f.name));save();render();
+  };
+  const mv=el('div');mv.className='move';
+  [[-1,'◀ 前へ'],[1,'後へ ▶']].forEach(([step,label])=>{
+   const b=el('button',label);b.disabled=n+step<0||n+step>=flavors.length;b.setAttribute('aria-label',`${f.name}を${step<0?'前':'後ろ'}へ移動`);
+   b.onclick=()=>{[flavors[n],flavors[n+step]]=[flavors[n+step],flavors[n]];save();render()};
+   mv.append(b);
+  });
+  c.append(pic(f.name),el('strong',f.name),mv,find,ph,del);return c;
+ }));
+ if(!flavors.length)$('grid').append(el('p','「フレーバーを追加」から登録してください。'));
+}
+function show(flavor){
+ $('vMap').hidden=flavor;$('vFlavor').hidden=!flavor;
+ $('tMap').setAttribute('aria-pressed',!flavor);$('tFlavor').setAttribute('aria-pressed',flavor);
+ if(!flavor)map?.invalidateSize();
+}
+
+function choose(m){selected=m.id;render();if(map)map.setView([m.lat,m.lng],17)}
+
+function render(){
+ const q=$('q').value.trim();
+ const hits=machines.filter(m=>!q||m.items.some(i=>i.includes(q))).sort((a,b)=>(dist(a)??0)-(dist(b)??0));
+ $('heading').textContent=q?`「${q}」が買える自販機：${hits.length}件`:'自販機';
+ $('list').replaceChildren(...hits.map(m=>{
+  const b=el('button');b.append(el('span',m.name),el('small',fmt(dist(m))));
+  b.setAttribute('aria-current',m.id===selected);b.onclick=()=>choose(m);
+  const li=el('li');li.append(b);return li;
+ }));
+ if(!hits.length)$('list').append(el('li',q?'該当する自販機は未登録です。別の商品名で探してください。':'「自販機を追加」から登録してください。'));
+ $('products').replaceChildren(...allItems().map(i=>{const o=el('option');o.value=i;return o}));
+ if(map){
+  layer.clearLayers();
+  hits.forEach(m=>L.circleMarker([m.lat,m.lng],{radius:m.id===selected?12:8,color:'#d6164b',fillOpacity:.8}).bindTooltip(el('span',m.name)).on('click',()=>choose(m)).addTo(layer));
+ }
+ detail();
+ renderFlavors();
+}
+
+function detail(){
+ const box=$('detail'),m=machines.find(x=>x.id===selected);
+ box.hidden=!m;if(!m)return;
+ const h=el('h2',m.name),p=el('p',fmt(dist(m)));
+ const route=el('a','Googleマップで経路を見る');
+ route.href=`https://www.google.com/maps/dir/?api=1&destination=${m.lat},${m.lng}&travelmode=walking`;
+ route.target='_blank';route.rel='noopener';route.style.color='var(--ac)';
+ const list=el('ul');list.className='scroll';list.tabIndex=0;list.setAttribute('aria-label','販売中のフレーバー');
+ allItems().filter(i=>m.items.includes(i)).forEach(i=>{const li=el('li');li.append(pic(i),el('span',i));list.append(li)});
+ if(!m.items.length)list.append(el('li','商品は未登録です。'));
+ const b1=el('button','編集する'),b2=el('button','この自販機を削除');
+ b1.onclick=()=>edit(m);b2.onclick=()=>removeMachine(m);
+ const row=el('div');row.className='row';row.append(b1,b2);
+ box.replaceChildren(h,p,route,list,row);
+}
+
+$('tMap').onclick=()=>show(false);
+$('tFlavor').onclick=()=>show(true);
+$('newFlavor').onclick=()=>{if(addFlavor()){save();render()}};
+$('photo').onchange=async e=>{
+ const file=e.target.files[0];e.target.value='';
+ if(!file||!photoFor)return;
+ try{
+  const bm=await createImageBitmap(file),k=Math.min(1,320/Math.max(bm.width,bm.height));
+  const c=el('canvas');c.width=Math.round(bm.width*k);c.height=Math.round(bm.height*k);
+  c.getContext('2d').drawImage(bm,0,0,c.width,c.height);
+  photoFor.img=c.toDataURL('image/webp',.8);save();render();
+ }catch(x){alert('画像を読み込めませんでした。JPEGかPNGの画像を選んでください。')}
+};
+$('q').oninput=render;
+$('locate').onclick=()=>{
+ if(!navigator.geolocation)return say('このブラウザでは現在地を取得できません。');
+ say('現在地を取得しています…');
+ navigator.geolocation.getCurrentPosition(pos=>{
+  here={lat:pos.coords.latitude,lng:pos.coords.longitude};
+  if(map){meMark?.remove();meMark=L.circleMarker([here.lat,here.lng],{radius:9,color:'#1668e3',fillOpacity:1}).bindTooltip('現在地').addTo(map);map.setView([here.lat,here.lng],15)}
+  say('現在地を取得しました。近い順に並べています。');render();
+ },()=>say('現在地を取得できませんでした。位置情報の許可と、https で開いているかを確認してください。'),{enableHighAccuracy:true,timeout:10000});
+};
+$('add').onclick=()=>{adding=true;say('地図上で自販機の場所をタップしてください。')};
+$('export').onclick=()=>{
+ const a=el('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({machines,flavors},null,1)],{type:'application/json'}));
+ a.download='ice17.json';a.click();
+};
+$('importBtn').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+ try{
+  const d=JSON.parse(await e.target.files[0].text());
+  const ms=Array.isArray(d)?d:d.machines,fs=Array.isArray(d)?flavors:d.flavors;
+  if(!valid(ms)||!validF(fs))throw 0;
+  if(!confirm('今のデータを置き換えますか？'))return;
+  machines=ms;flavors=[...new Set([...fs.map(f=>f.name),...ms.flatMap(m=>m.items)])].map(n=>fs.find(f=>f.name===n)||{name:n,img:''});selected=null;save();render();say('読み込みました。');
+ }catch(x){say('読み込めませんでした。書き出したJSONファイルを選んでください。')}
+ e.target.value='';
+};
+render();
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script>
+</body>
+</html>
